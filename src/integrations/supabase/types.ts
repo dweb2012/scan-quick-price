@@ -22,6 +22,7 @@ export type Database = {
           id: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           api_key?: string
           base_url?: string
@@ -48,6 +49,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           display_name?: string | null
@@ -73,6 +75,7 @@ export type Database = {
           jti: string
           used_at: string
         }
+        ComputedFields: never
         Insert: {
           jti: string
           used_at?: string
@@ -88,6 +91,7 @@ export type Database = {
           jti: string
           used_at: string
         }
+        ComputedFields: never
         Insert: {
           jti: string
           used_at?: string
@@ -107,6 +111,7 @@ export type Database = {
           supplier_name: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           discount_percent?: number
@@ -137,6 +142,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           aisle?: string | null
           barcode: string
@@ -168,6 +174,7 @@ export type Database = {
           role: Database["public"]["Enums"]["app_role"]
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
@@ -188,7 +195,7 @@ export type Database = {
     }
     Functions: {
       get_connection_settings_public: {
-        Args: never
+        Args: Record<PropertyKey, never>
         Returns: {
           base_url: string
           has_api_key: boolean
