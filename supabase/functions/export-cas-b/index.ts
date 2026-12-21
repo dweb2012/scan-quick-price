@@ -1,5 +1,6 @@
 import { corsHeaders } from 'npm:@supabase/supabase-js@2/cors';
 import { createClient } from 'npm:@supabase/supabase-js@2';
+import { addDelta, optionalNumber } from './stock.ts';
 
 const SPREADSHEET_ID = '1R0hK3jKIx70WjV3fHhSyaPhuLAMRdJCKpvpFMR2SIQs';
 const GATEWAY_URL = 'https://connector-gateway.lovable.dev/google_sheets/v4';
@@ -94,15 +95,22 @@ Deno.serve(async (req) => {
     // ────────────────────────────────────────────────────────────────────
     // Action « updateEmplacement » : un même produit peut être rangé dans
     // plusieurs emplacements. Pour chaque onglet A/B/D :
-    //   - une ligne a déjà cet emplacement → rien
-    //   - une ligne a un emplacement vide → on le remplit
+    //   - une ligne a déjà cet emplacement → on met à jour son stock (si fourni)
+    //   - une ligne a un emplacement vide → on le remplit (+ stock si fourni)
     //   - sinon → on ajoute une NOUVELLE ligne (copie) avec le nouvel emplacement
+    //     et la quantité saisie pour cet emplacement
     // ────────────────────────────────────────────────────────────────────
     if (action === 'updateEmplacement') {
       const refStr = String(ref ?? '').trim();
       const newEmpl = String(emplacement ?? '').trim();
       if (!refStr || !newEmpl) {
         return new Response(JSON.stringify({ ok: false, error: 'ref and emplacement required' }), {
+          status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+        });
+      }
+      const stockVal = optionalNumber(stock);
+      if (stockVal !== undefined && (!Number.isFinite(stockVal) || stockVal < 0)) {
+        return new Response(JSON.stringify({ ok: false, error: 'stock invalide' }), {
           status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
         });
       }
@@ -136,14 +144,20 @@ Deno.serve(async (req) => {
           .filter(({ cols, rowNumber }) => rowNumber > 1 && norm(cols?.[t.off]) === norm(refStr));
         if (matches.length === 0) continue;
         found++;
-        if (matches.some((m) => norm(m.cols?.[emplIdx]) === norm(newEmpl))) continue;
-        const empty = matches.find((m) => !norm(m.cols?.[emplIdx]));
         const emplCol = String.fromCharCode(65 + emplIdx);
-        if (empty) {
-          const putRes = await fetch(
-            `${GATEWAY_URL}/spreadsheets/${SPREADSHEET_ID}/values/${t.sheet}!${emplCol}${empty.rowNumber}?valueInputOption=RAW`,
-            { method: 'PUT', headers: { ...hdr, 'Content-Type': 'application/json' }, body: JSON.stringify({ values: [[newEmpl]] }) },
-          );
+        const stockCol = String.fromCharCode(65 + t.off + 4);
+        const same = matches.find((m) => norm(m.cols?.[emplIdx]) === norm(newEmpl));
+        const empty = same ? undefined : matches.find((m) => !norm(m.cols?.[emplIdx]));
+        const existing = same ?? empty;
+        if (existing) {
+          const data: any[] = [];
+          if (!same) data.push({ range: `${t.sheet}!${emplCol}${existing.rowNumber}`, values: [[newEmpl]] });
+          if (stockVal !== undefined) data.push({ range: `${t.sheet}!${stockCol}${existing.rowNumber}`, values: [[stockVal]] });
+          if (data.length === 0) continue; // déjà à cet emplacement, aucune quantité reçue
+          const putRes = await fetch(`${GATEWAY_URL}/spreadsheets/${SPREADSHEET_ID}/values:batchUpdate`, {
+            method: 'POST', headers: { ...hdr, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ valueInputOption: 'RAW', data }),
+          });
           if (putRes.ok) updated++;
           else { console.error('updateEmplacement put failed', t.sheet, putRes.status, await putRes.text()); failed.push(t.sheet); }
           continue;
@@ -155,7 +169,7 @@ Deno.serve(async (req) => {
         copy[t.off + 1] = asTextCode(copy[t.off + 1]);
         copy[emplIdx] = newEmpl;
         // Le stock de l'ancien emplacement ne concerne pas ce nouvel emplacement
-        copy[t.off + 4] = stock !== undefined && stock !== null ? stock : '';
+        copy[t.off + 4] = stockVal !== undefined ? stockVal : '';
         copy[t.off + 6] = [user ? `par ${user}` : '', `Autre emplacement ${nowStr}`].filter(Boolean).join(' • ');
         copy[t.off + 7] = 'A traiter';
         const usedR = await fetch(`${GATEWAY_URL}/spreadsheets/${SPREADSHEET_ID}/values/${t.sheet}!A:Z`, { headers: hdr });
@@ -190,6 +204,15 @@ Deno.serve(async (req) => {
           status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
         });
       }
+      // « delta » : quantité entrée à CET emplacement. Le nouveau stock est
+      // calculé à partir de la cellule Stock de la ligne, pas du total Dolibarr.
+      const deltaVal = optionalNumber(body?.delta);
+      if (deltaVal !== undefined && !Number.isFinite(deltaVal)) {
+        return new Response(JSON.stringify({ ok: false, error: 'delta invalide' }), {
+          status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+        });
+      }
+      let lineStock: number | null = null;
       const norm = (s: unknown) => String(s ?? '').trim().toLocaleUpperCase();
       const nowStr = new Date().toLocaleString('fr-FR', { timeZone: 'Europe/Paris' });
       const hdr = { Authorization: `Bearer ${LOVABLE_API_KEY}`, 'X-Connection-Api-Key': GOOGLE_SHEETS_API_KEY };
@@ -217,13 +240,14 @@ Deno.serve(async (req) => {
         if (!target) target = matches.find((m) => !norm(m.cols?.[emplIdx]));
         if (!target && !emplStr && matches.length === 1) target = matches[0];
         if (target) {
-          const data: any[] = [{ range: `${t.sheet}!${stockCol}${target.rowNumber}`, values: [[stock ?? '']] }];
+          const rowStock = deltaVal !== undefined ? addDelta(target.cols?.[stockIdx], deltaVal) : (stock ?? '');
+          const data: any[] = [{ range: `${t.sheet}!${stockCol}${target.rowNumber}`, values: [[rowStock]] }];
           if (emplStr && !norm(target.cols?.[emplIdx])) data.push({ range: `${t.sheet}!${emplCol}${target.rowNumber}`, values: [[emplStr]] });
           const r = await fetch(`${GATEWAY_URL}/spreadsheets/${SPREADSHEET_ID}/values:batchUpdate`, {
             method: 'POST', headers: { ...hdr, 'Content-Type': 'application/json' },
             body: JSON.stringify({ valueInputOption: 'USER_ENTERED', data }),
           });
-          if (r.ok) updated++; else { console.error('updateStock put failed', t.sheet, r.status, await r.text()); failed.push(t.sheet); }
+          if (r.ok) { updated++; if (deltaVal !== undefined && lineStock === null) lineStock = rowStock as number; } else { console.error('updateStock put failed', t.sheet, r.status, await r.text()); failed.push(t.sheet); }
           continue;
         }
         if (!emplStr) continue; // plusieurs emplacements, aucun précisé : on ne touche à rien
@@ -231,7 +255,7 @@ Deno.serve(async (req) => {
         const copy = Array.from({ length: width }, (_, i) => matches[0].cols?.[i] ?? '');
         copy[t.off] = asTextCode(copy[t.off]);
         copy[t.off + 1] = asTextCode(copy[t.off + 1]);
-        copy[stockIdx] = stock ?? '';
+        copy[stockIdx] = deltaVal !== undefined ? deltaVal : (stock ?? '');
         copy[emplIdx] = emplStr;
         copy[t.off + 6] = [user ? `par ${user}` : '', `Autre emplacement ${nowStr}`].filter(Boolean).join(' • ');
         copy[t.off + 7] = 'A traiter';
@@ -242,14 +266,14 @@ Deno.serve(async (req) => {
           `${GATEWAY_URL}/spreadsheets/${SPREADSHEET_ID}/values/${t.sheet}!A${nr}:${t.lastCol}${nr}?valueInputOption=USER_ENTERED`,
           { method: 'PUT', headers: { ...hdr, 'Content-Type': 'application/json' }, body: JSON.stringify({ values: [copy] }) },
         );
-        if (appRes.ok) appended++; else { console.error('updateStock append failed', t.sheet, appRes.status, await appRes.text()); failed.push(t.sheet); }
+        if (appRes.ok) { appended++; if (deltaVal !== undefined && lineStock === null) lineStock = deltaVal; } else { console.error('updateStock append failed', t.sheet, appRes.status, await appRes.text()); failed.push(t.sheet); }
       }
       if (failed.length && updated + appended === 0) {
         return new Response(JSON.stringify({ ok: false, error: `Écriture Google Sheet impossible (${failed.join(', ')})` }), {
           status: 502, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
         });
       }
-      return new Response(JSON.stringify({ ok: true, updated: updated + appended, appended, failed }), {
+      return new Response(JSON.stringify({ ok: true, updated: updated + appended, appended, failed, lineStock }), {
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       });
     }

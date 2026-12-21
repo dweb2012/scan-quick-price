@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react";
 import { DolibarrProduct, getPriceHT, fetchProductImageBlob, getSupplierDiscountForProduct, getProductPromos, PromoPrice, updateProductStock, updateProductExtrafields, getWarehouses } from "@/lib/dolibarr";
-import { updateStockInSheet, syncEmplacementWithNotice, isCasB, sendCasB, sendCasA } from "@/lib/exportCasB";
+import { updateStockInSheet, syncEmplacementWithNotice, isCasB, sendCasB, sendCasA, parseLocationQty } from "@/lib/exportCasB";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { getAutoSendCasB } from "@/lib/prefs";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -234,17 +235,24 @@ const StockEditor = ({
       // await updateProductStock(product.id, finalQty, selectedWarehouse);
       const newStock = currentStock + finalQty;
       product.stock_reel = newStock;
-      const updatedRows = await updateStockInSheet(
+      const emplStr = String(product.array_options?.options_emplacement ?? "").trim();
+      const { updated: updatedRows, lineStock } = await updateStockInSheet(
         product.ref,
         newStock,
-        String(product.array_options?.options_emplacement ?? "").trim(),
+        emplStr,
+        finalQty,
       );
       const autoSendCasB = isCasB(product) && getAutoSendCasB();
       if (updatedRows === 0 && autoSendCasB) {
         await sendCasB(product);
       }
       if (updatedRows > 0 || autoSendCasB) {
-        toast.success(`Stock mis à jour dans le Google Sheet (+${q})`);
+        toast.success(`Stock mis à jour dans le Google Sheet (+${q})`, {
+          description:
+            lineStock !== null
+              ? `Stock à l'emplacement ${emplStr || "(non renseigné)"} : ${lineStock}`
+              : undefined,
+        });
 
       } else {
         toast.warning("Stock calculé, mais ce produit n’existe pas encore dans le Google Sheet");
@@ -337,6 +345,8 @@ const LocationEditor = ({
     initialParsed.aisle || activeAisle || ""
   );
   const [saving, setSaving] = useState(false);
+  const [locQty, setLocQty] = useState("");
+  const locQtyValue = parseLocationQty(locQty);
 
   const isOpen = openProp ?? open;
 
@@ -352,6 +362,8 @@ const LocationEditor = ({
   };
 
   const handleSave = async () => {
+    if (locQtyValue === null) return;
+    const qtyHere = locQtyValue;
     setSaving(true);
     try {
       const value = formatEmplacement(aisle, "");
@@ -361,14 +373,17 @@ const LocationEditor = ({
         ...(product.array_options || {}),
         options_emplacement: value,
       };
-      await syncEmplacementWithNotice(product.ref, product.label, value);
+      await syncEmplacementWithNotice(product.ref, product.label, value, qtyHere);
+      // Première entrée dans le Sheet : la ligne porte la quantité de cet emplacement.
+      const forSheet = { ...product, stock_reel: qtyHere };
       if (!isCasB(product)) {
-        sendCasA(product).catch((e) => console.warn("CAS A export failed", e));
+        sendCasA(forSheet).catch((e) => console.warn("CAS A export failed", e));
       }
       toast.success("Emplacement mis à jour");
       if (isCasB(product) && getAutoSendCasB()) {
-        sendCasB(product).catch((e) => console.warn("auto CAS B failed", e));
+        sendCasB(forSheet).catch((e) => console.warn("auto CAS B failed", e));
       }
+      setLocQty("");
       handleClose();
     } catch (e: any) {
       toast.error(e.message || "Erreur mise à jour emplacement");
@@ -397,9 +412,26 @@ const LocationEditor = ({
         <label className="text-xs text-muted-foreground font-medium">Allée</label>
         <AisleCombobox value={aisle} onChange={setAisle} />
       </div>
+      <div className="space-y-1">
+        <label htmlFor="loc-editor-qty" className="text-xs text-muted-foreground font-medium">
+          Quantité à cet emplacement
+        </label>
+        <Input
+          id="loc-editor-qty"
+          type="number"
+          inputMode="numeric"
+          pattern="[0-9]*"
+          min="0"
+          step="1"
+          value={locQty}
+          onChange={(e) => setLocQty(e.target.value)}
+          placeholder="Obligatoire"
+          className="touch-target text-base"
+        />
+      </div>
       <Button
         onClick={handleSave}
-        disabled={saving}
+        disabled={saving || locQtyValue === null}
         className="w-full touch-target gap-2"
       >
         {saving ? <Loader2 size={16} className="animate-spin" /> : <Save size={16} />}
@@ -419,6 +451,9 @@ const ProductCard = ({ product, onScanNext }: ProductCardProps) => {
   const [sheetRowsOpen, setSheetRowsOpen] = useState(false);
   const [aisleEditorInitialAisle, setAisleEditorInitialAisle] = useState<string>("");
   const [storing, setStoring] = useState(false);
+  const [storeDialogOpen, setStoreDialogOpen] = useState(false);
+  const [storeQty, setStoreQty] = useState("");
+  const storeQtyValue = parseLocationQty(storeQty);
   const [emplacementOverride, setEmplacementOverride] = useState<string | null>(null);
   const [sendingCasB, setSendingCasB] = useState(false);
   const [displayedStock, setDisplayedStock] = useState(() => Number(product.stock_reel ?? 0));
@@ -472,7 +507,8 @@ const ProductCard = ({ product, onScanNext }: ProductCardProps) => {
     !!productAisle && !!activeAisle && productAisle !== activeAisle;
 
   const handleStoreHere = async () => {
-    if (!activeAisle || storing) return;
+    if (!activeAisle || storing || storeQtyValue === null) return;
+    const qtyHere = storeQtyValue;
     setStoring(true);
     try {
       const value = formatEmplacement(activeAisle, productSpot);
@@ -483,14 +519,18 @@ const ProductCard = ({ product, onScanNext }: ProductCardProps) => {
         options_emplacement: value,
       };
       setEmplacementOverride(value);
-      await syncEmplacementWithNotice(product.ref, product.label, value);
+      await syncEmplacementWithNotice(product.ref, product.label, value, qtyHere);
+      // Première entrée dans le Sheet : la ligne porte la quantité de cet emplacement.
+      const forSheet = { ...product, stock_reel: qtyHere };
       if (!isCasB(product)) {
-        sendCasA(product).catch((e) => console.warn("CAS A export failed", e));
+        sendCasA(forSheet).catch((e) => console.warn("CAS A export failed", e));
       }
       toast.success(`Rangé dans ${activeAisle}`);
       if (productIsCasB && getAutoSendCasB()) {
-        sendCasB(product).catch((e) => console.warn("auto CAS B failed", e));
+        sendCasB(forSheet).catch((e) => console.warn("auto CAS B failed", e));
       }
+      setStoreDialogOpen(false);
+      setStoreQty("");
     } catch (e: any) {
       toast.error(e?.message || "Erreur mise à jour emplacement");
     } finally {
@@ -634,7 +674,7 @@ const ProductCard = ({ product, onScanNext }: ProductCardProps) => {
           <Button
             variant="default"
             size="sm"
-            onClick={handleStoreHere}
+            onClick={() => setStoreDialogOpen(true)}
             disabled={storing}
             className="gap-1 touch-target"
           >
@@ -643,6 +683,49 @@ const ProductCard = ({ product, onScanNext }: ProductCardProps) => {
           </Button>
         )}
       </div>
+
+      <Dialog open={storeDialogOpen} onOpenChange={(o) => { if (!storing) setStoreDialogOpen(o); }}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle>Ranger dans ({activeAisle})</DialogTitle>
+            <DialogDescription>
+              {product.ref} — indiquez la quantité présente à cet emplacement.
+            </DialogDescription>
+          </DialogHeader>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleStoreHere();
+            }}
+            className="space-y-3"
+          >
+            <div className="space-y-1">
+              <label htmlFor="store-here-qty" className="text-xs text-muted-foreground font-medium">
+                Quantité à cet emplacement
+              </label>
+              <Input
+                id="store-here-qty"
+                type="number"
+                inputMode="numeric"
+                pattern="[0-9]*"
+                min="0"
+                step="1"
+                autoFocus
+                value={storeQty}
+                onChange={(e) => setStoreQty(e.target.value)}
+                placeholder="Obligatoire"
+                className="touch-target text-base"
+              />
+            </div>
+            <DialogFooter>
+              <Button type="submit" disabled={storing || storeQtyValue === null} className="w-full touch-target gap-2">
+                {storing ? <Loader2 size={16} className="animate-spin" /> : <Save size={16} />}
+                Valider
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
 
       {aisleEditorOpen && (
         <LocationEditor
