@@ -10,9 +10,18 @@ export function parseSheetNumber(v: unknown): number {
   return Number.isFinite(n) ? n : 0;
 }
 
-/** Nouveau stock d'une ligne = stock actuel de cette ligne + quantité entrée. */
+/**
+ * Nouveau stock d'une ligne = stock actuel de cette ligne + quantité entrée.
+ * Un stock négatif repart de 0.
+ */
 export function addDelta(cell: unknown, delta: number): number {
-  return Math.round((parseSheetNumber(cell) + delta) * 1000) / 1000;
+  return Math.round((Math.max(0, parseSheetNumber(cell)) + delta) * 1000) / 1000;
+}
+
+/** Garde-fou : un stock négatif reçu s'écrit 0 ; toute autre valeur est inchangée. */
+export function nonNegativeStock<T>(v: T): T | number {
+  const n = optionalNumber(v);
+  return typeof n === 'number' && n < 0 ? 0 : v;
 }
 
 /** Nombre reçu du front (undefined si absent, NaN si invalide). */

@@ -122,7 +122,7 @@ const formatPrice = (n: number) =>
 const StockBadge = ({ stock }: { stock: number }) => {
   const color =
     stock > 5 ? "bg-stock-ok" : stock > 0 ? "bg-stock-low" : "bg-stock-out";
-  const label = stock > 0 ? `${stock} en stock` : `Rupture (${stock})`;
+  const label = stock > 0 ? `${stock} en stock` : `Rupture (${Math.max(0, stock)})`;
   return (
     <span className={`${color} text-white text-xs font-semibold px-3 py-1 rounded-full`}>
       {label}
@@ -211,7 +211,10 @@ const StockEditor = ({
   onStockChange: (stock: number) => void;
 }) => {
   const [open, setOpen] = useState(false);
-  const [qty, setQty] = useState("1");
+  const [qty, setQty] = useState("");
+  // Vide = 1 ; un stock négatif repart de 0.
+  const qtyValue = parseLocationQty(qty);
+  const baseStock = Math.max(0, currentStock);
   const [warehouses, setWarehouses] = useState<{ id: number; label: string }[]>([]);
   const [selectedWarehouse, setSelectedWarehouse] = useState<number | null>(null);
   const [saving, setSaving] = useState(false);
@@ -226,14 +229,14 @@ const StockEditor = ({
   }, [open]);
 
   const handleSave = async () => {
-    const q = parseInt(qty);
+    const q = qtyValue;
     if (!q || q <= 0 || !selectedWarehouse) return;
     setSaving(true);
     try {
       const finalQty = q;
       // Mise à jour Dolibarr désactivée temporairement — seul le Google Sheet est mis à jour.
       // await updateProductStock(product.id, finalQty, selectedWarehouse);
-      const newStock = currentStock + finalQty;
+      const newStock = baseStock + finalQty;
       product.stock_reel = newStock;
       const emplStr = String(product.array_options?.options_emplacement ?? "").trim();
       const { updated: updatedRows, lineStock } = await updateStockInSheet(
@@ -259,7 +262,7 @@ const StockEditor = ({
       }
       onStockChange(newStock);
       setOpen(false);
-      setQty("1");
+      setQty("");
     } catch (e: any) {
       toast.error(e.message || "Erreur mise à jour stock");
     } finally {
@@ -286,18 +289,19 @@ const StockEditor = ({
 
       <Input
         type="number"
+        inputMode="numeric"
         min="1"
         value={qty}
         onChange={(e) => setQty(e.target.value)}
-        placeholder="Quantité entrée"
+        placeholder="1"
+        aria-label="Quantité entrée"
         className="touch-target text-base"
       />
 
       <div className="flex items-center justify-between rounded-lg bg-muted px-3 py-2 text-sm">
         <span className="text-muted-foreground">Nouveau stock</span>
         <span className="font-bold">
-          {currentStock} + {Math.max(0, parseInt(qty) || 0)} ={" "}
-          {currentStock + Math.max(0, parseInt(qty) || 0)}
+          {baseStock} + {qtyValue ?? 0} = {baseStock + (qtyValue ?? 0)}
         </span>
       </div>
 
@@ -316,7 +320,7 @@ const StockEditor = ({
 
       <Button
         onClick={handleSave}
-        disabled={saving || !parseInt(qty) || !selectedWarehouse}
+        disabled={saving || !qtyValue || !selectedWarehouse}
         className="w-full touch-target gap-2"
       >
         {saving ? <Loader2 size={16} className="animate-spin" /> : <Save size={16} />}
@@ -425,7 +429,7 @@ const LocationEditor = ({
           step="1"
           value={locQty}
           onChange={(e) => setLocQty(e.target.value)}
-          placeholder="Obligatoire"
+          placeholder="1"
           className="touch-target text-base"
         />
       </div>
@@ -456,13 +460,14 @@ const ProductCard = ({ product, onScanNext }: ProductCardProps) => {
   const storeQtyValue = parseLocationQty(storeQty);
   const [emplacementOverride, setEmplacementOverride] = useState<string | null>(null);
   const [sendingCasB, setSendingCasB] = useState(false);
-  const [displayedStock, setDisplayedStock] = useState(() => Number(product.stock_reel ?? 0));
+  // Jamais de stock négatif affiché : un stock négatif repart de 0.
+  const [displayedStock, setDisplayedStock] = useState(() => Math.max(0, Number(product.stock_reel ?? 0) || 0));
   const productIsCasB = isCasB(product);
 
   useEffect(() => {
     const stock = Number(product.stock_reel ?? 0);
-    setDisplayedStock(Number.isFinite(stock) ? stock : 0);
-  }, [product.id]);
+    setDisplayedStock(Number.isFinite(stock) ? Math.max(0, stock) : 0);
+  }, [product.id, product.stock_reel]);
 
   const handleSendCasB = async () => {
     if (!String(product.array_options?.options_emplacement ?? "").trim()) {
@@ -713,7 +718,7 @@ const ProductCard = ({ product, onScanNext }: ProductCardProps) => {
                 autoFocus
                 value={storeQty}
                 onChange={(e) => setStoreQty(e.target.value)}
-                placeholder="Obligatoire"
+                placeholder="1"
                 className="touch-target text-base"
               />
             </div>

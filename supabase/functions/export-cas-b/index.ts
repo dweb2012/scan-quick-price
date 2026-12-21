@@ -1,6 +1,6 @@
 import { corsHeaders } from 'npm:@supabase/supabase-js@2/cors';
 import { createClient } from 'npm:@supabase/supabase-js@2';
-import { addDelta, optionalNumber } from './stock.ts';
+import { addDelta, optionalNumber, nonNegativeStock } from './stock.ts';
 
 const SPREADSHEET_ID = '1R0hK3jKIx70WjV3fHhSyaPhuLAMRdJCKpvpFMR2SIQs';
 const GATEWAY_URL = 'https://connector-gateway.lovable.dev/google_sheets/v4';
@@ -212,6 +212,16 @@ Deno.serve(async (req) => {
           status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
         });
       }
+      // « replace » : la valeur reçue remplace le stock de la ligne réf + emplacement
+      // (stock négatif Dolibarr remis à 0 puis quantité comptée).
+      const replace = body?.replace === true;
+      const replaceVal = replace ? optionalNumber(stock) : undefined;
+      if (replace && (replaceVal === undefined || !Number.isFinite(replaceVal) || replaceVal < 0)) {
+        return new Response(JSON.stringify({ ok: false, error: 'stock invalide' }), {
+          status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+        });
+      }
+      const reportLine = replace || deltaVal !== undefined;
       let lineStock: number | null = null;
       const norm = (s: unknown) => String(s ?? '').trim().toLocaleUpperCase();
       const nowStr = new Date().toLocaleString('fr-FR', { timeZone: 'Europe/Paris' });
@@ -240,14 +250,14 @@ Deno.serve(async (req) => {
         if (!target) target = matches.find((m) => !norm(m.cols?.[emplIdx]));
         if (!target && !emplStr && matches.length === 1) target = matches[0];
         if (target) {
-          const rowStock = deltaVal !== undefined ? addDelta(target.cols?.[stockIdx], deltaVal) : (stock ?? '');
+          const rowStock = replace ? replaceVal : deltaVal !== undefined ? addDelta(target.cols?.[stockIdx], deltaVal) : (stock ?? '');
           const data: any[] = [{ range: `${t.sheet}!${stockCol}${target.rowNumber}`, values: [[rowStock]] }];
           if (emplStr && !norm(target.cols?.[emplIdx])) data.push({ range: `${t.sheet}!${emplCol}${target.rowNumber}`, values: [[emplStr]] });
           const r = await fetch(`${GATEWAY_URL}/spreadsheets/${SPREADSHEET_ID}/values:batchUpdate`, {
             method: 'POST', headers: { ...hdr, 'Content-Type': 'application/json' },
             body: JSON.stringify({ valueInputOption: 'USER_ENTERED', data }),
           });
-          if (r.ok) { updated++; if (deltaVal !== undefined && lineStock === null) lineStock = rowStock as number; } else { console.error('updateStock put failed', t.sheet, r.status, await r.text()); failed.push(t.sheet); }
+          if (r.ok) { updated++; if (reportLine && lineStock === null) lineStock = rowStock as number; } else { console.error('updateStock put failed', t.sheet, r.status, await r.text()); failed.push(t.sheet); }
           continue;
         }
         if (!emplStr) continue; // plusieurs emplacements, aucun précisé : on ne touche à rien
@@ -255,7 +265,8 @@ Deno.serve(async (req) => {
         const copy = Array.from({ length: width }, (_, i) => matches[0].cols?.[i] ?? '');
         copy[t.off] = asTextCode(copy[t.off]);
         copy[t.off + 1] = asTextCode(copy[t.off + 1]);
-        copy[stockIdx] = deltaVal !== undefined ? deltaVal : (stock ?? '');
+        const newRowStock = replace ? replaceVal : deltaVal !== undefined ? deltaVal : (stock ?? '');
+        copy[stockIdx] = newRowStock;
         copy[emplIdx] = emplStr;
         copy[t.off + 6] = [user ? `par ${user}` : '', `Autre emplacement ${nowStr}`].filter(Boolean).join(' • ');
         copy[t.off + 7] = 'A traiter';
@@ -266,7 +277,7 @@ Deno.serve(async (req) => {
           `${GATEWAY_URL}/spreadsheets/${SPREADSHEET_ID}/values/${t.sheet}!A${nr}:${t.lastCol}${nr}?valueInputOption=USER_ENTERED`,
           { method: 'PUT', headers: { ...hdr, 'Content-Type': 'application/json' }, body: JSON.stringify({ values: [copy] }) },
         );
-        if (appRes.ok) { appended++; if (deltaVal !== undefined && lineStock === null) lineStock = deltaVal; } else { console.error('updateStock append failed', t.sheet, appRes.status, await appRes.text()); failed.push(t.sheet); }
+        if (appRes.ok) { appended++; if (reportLine && lineStock === null) lineStock = newRowStock as number; } else { console.error('updateStock append failed', t.sheet, appRes.status, await appRes.text()); failed.push(t.sheet); }
       }
       if (failed.length && updated + appended === 0) {
         return new Response(JSON.stringify({ ok: false, error: `Écriture Google Sheet impossible (${failed.join(', ')})` }), {
@@ -500,7 +511,7 @@ Deno.serve(async (req) => {
           asTextCode(barcode),
           label ?? '',
           fournisseur ?? '',
-          stock ?? '',
+          nonNegativeStock(stock) ?? '',
           emplacement ?? '',
           [note, user ? `par ${user}` : '', `Export scan ${now}`].filter(Boolean).join(' • '),
           'A traiter',
@@ -511,7 +522,8 @@ Deno.serve(async (req) => {
           asTextCode(barcode),
           label ?? '',
           fournisseur ?? '',
-          stock ?? '',
+          // A / B : jamais de stock négatif ; l'onglet C reste inchangé
+          (sheetName === 'C' ? stock : nonNegativeStock(stock)) ?? '',
           emplacement ?? '',
           [note, user ? `par ${user}` : '', `Export scan ${now}`].filter(Boolean).join(' • '),
           'A traiter',

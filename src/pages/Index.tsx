@@ -12,10 +12,12 @@ import ReportUnknownDialog from "@/components/ReportUnknownDialog";
 import ReportCasEDialog from "@/components/ReportCasEDialog";
 import ReportCasDDialog from "@/components/ReportCasDDialog";
 import ReportCasCDialog from "@/components/ReportCasCDialog";
+import NegativeStockDialog from "@/components/NegativeStockDialog";
+import { getAutoSendCasB } from "@/lib/prefs";
 import { searchProduct, DolibarrProduct, getSettings } from "@/lib/dolibarr";
 import { addToHistory } from "@/lib/history";
 import { cacheProduct, findCachedProduct } from "@/lib/productCache";
-import { isCasB, sendCasA, sendCasB } from "@/lib/exportCasB";
+import { isCasB, sendCasA, sendCasB, updateStockInSheet } from "@/lib/exportCasB";
 import { useOnlineStatus } from "@/hooks/use-online-status";
 import { useIsAdmin } from "@/hooks/use-is-admin";
 import { listMyUnknowns } from "@/lib/unknownProducts";
@@ -39,6 +41,8 @@ const Index = () => {
   const [casCOpen, setCasCOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [pendingCount, setPendingCount] = useState(0);
+  // Produit trouvé avec un stock Dolibarr négatif : quantité à compter avant l'envoi au Sheet.
+  const [negativeProduct, setNegativeProduct] = useState<DolibarrProduct | null>(null);
 
   const refreshPendingCount = useCallback(async () => {
     try {
@@ -69,6 +73,10 @@ const Index = () => {
           setProduct(result);
           addToHistory(result);
           cacheProduct(result);
+          const hasEmplacement = !!String(result.array_options?.options_emplacement ?? "").trim();
+          const negativeStock = Number(result.stock_reel) < 0;
+          // Stock négatif : rien n'est envoyé avant que la quantité présente soit saisie.
+          if (negativeStock && hasEmplacement) setNegativeProduct(result);
           if (isCasB(result)) {
             toast("Produit hors BMY détecté", {
               description: `${result.ref} — ${result.label}`,
@@ -87,7 +95,9 @@ const Index = () => {
           } else {
             // CAS A : produit BMY nominal — envoi silencieux à l'onglet A
             // (le dédoublonnage côté edge function évite les répétitions)
-            if (String(result.array_options?.options_emplacement ?? "").trim()) {
+            if (negativeStock && hasEmplacement) {
+              // envoi différé : voir handleNegativeConfirm
+            } else if (hasEmplacement) {
               sendCasA(result).catch((e) => console.warn("CAS A export failed", e));
             } else {
               toast.warning("Emplacement manquant", {
@@ -118,6 +128,44 @@ const Index = () => {
 
     setLoading(false);
   }, [online]);
+
+  /** Stock négatif : le stock repart de 0, puis on ajoute la quantité comptée. */
+  const handleNegativeConfirm = async (qty: number) => {
+    const p = negativeProduct;
+    if (!p) return;
+    const empl = String(p.array_options?.options_emplacement ?? "").trim();
+    if (!empl) {
+      toast.warning("Emplacement manquant", {
+        description: `${p.ref} — rangez le produit dans un emplacement pour l'envoyer au Sheet.`,
+        duration: 10000,
+      });
+      setNegativeProduct(null);
+      return;
+    }
+    const forSheet = { ...p, stock_reel: qty };
+    const { updated } = await updateStockInSheet(p.ref, qty, empl, undefined, true);
+    let sent = updated > 0;
+    if (!sent) {
+      if (!isCasB(p)) {
+        await sendCasA(forSheet);
+        sent = true;
+      } else if (getAutoSendCasB()) {
+        await sendCasB(forSheet);
+        sent = true;
+      }
+    }
+    p.stock_reel = qty;
+    setProduct((cur) => (cur && cur.id === p.id ? { ...cur, stock_reel: qty } : cur));
+    cacheProduct(forSheet);
+    setNegativeProduct(null);
+    if (sent) {
+      toast.success(`Stock à l'emplacement ${empl} : ${qty}`);
+    } else {
+      toast.info(`Stock remis à ${qty}`, {
+        description: "Produit hors BMY : utilisez « Envoyer à l'onglet B » pour l'ajouter au Sheet.",
+      });
+    }
+  };
 
   const handleRetry = () => {
     if (lastCode) handleScan(lastCode);
@@ -240,6 +288,11 @@ const Index = () => {
       <ReportCasEDialog open={casEOpen} onClose={() => setCasEOpen(false)} />
       <ReportCasDDialog open={casDOpen} onClose={() => setCasDOpen(false)} />
       <ReportCasCDialog open={casCOpen} barcode={lastCode} onClose={() => setCasCOpen(false)} />
+      <NegativeStockDialog
+        product={negativeProduct}
+        onConfirm={handleNegativeConfirm}
+        onClose={() => setNegativeProduct(null)}
+      />
       <CasesHelpDialog open={helpOpen} onClose={() => setHelpOpen(false)} />
     </div>
   );

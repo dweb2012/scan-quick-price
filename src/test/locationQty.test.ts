@@ -5,9 +5,9 @@ vi.mock("@/integrations/supabase/client", () => ({ supabase: {} }));
 import { parseLocationQty } from "@/lib/exportCasB";
 
 describe("Quantité à cet emplacement", () => {
-  it("est obligatoire", () => {
-    expect(parseLocationQty("")).toBeNull();
-    expect(parseLocationQty("  ")).toBeNull();
+  it("vaut 1 si rien n'est saisi", () => {
+    expect(parseLocationQty("")).toBe(1);
+    expect(parseLocationQty("  ")).toBe(1);
   });
   it("accepte un entier ≥ 0", () => {
     expect(parseLocationQty("0")).toBe(0);

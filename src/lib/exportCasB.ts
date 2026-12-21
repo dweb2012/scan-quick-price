@@ -102,18 +102,20 @@ export async function updateSheetRow(
  * référence ET à l'emplacement. Le calcul se fait côté serveur à partir de la
  * cellule Stock de cette ligne (le stock est propre à chaque emplacement).
  * `stock` reste envoyé pour compatibilité. Sans effet si la référence est
- * absente du Sheet.
+ * absente du Sheet. Avec `replace`, `newStock` remplace le stock de la ligne
+ * (stock négatif remis à 0 puis quantité comptée).
  */
 export async function updateStockInSheet(
   ref: string,
   newStock: number,
   emplacement?: string,
   delta?: number,
+  replace?: boolean,
 ): Promise<{ updated: number; lineStock: number | null }> {
   if (!ref) return { updated: 0, lineStock: null };
   const user = await getCurrentUserLabel();
   const { data, error } = await supabase.functions.invoke("export-cas-b", {
-    body: { action: "updateStock", ref, stock: newStock, delta, emplacement: emplacement ?? "", user },
+    body: { action: "updateStock", ref, stock: newStock, delta, replace: replace || undefined, emplacement: emplacement ?? "", user },
   });
   if (error) throw new Error(error.message);
   if (data?.ok === false) throw new Error(data.error || "Échec de la mise à jour du Google Sheet");
@@ -153,9 +155,10 @@ export async function syncEmplacementWithNotice(ref: string, label: string, empl
   }
 }
 
-/** Quantité saisie pour un emplacement : entier ≥ 0, sinon null. */
+/** Quantité saisie : vide = 1, entier ≥ 0 accepté, sinon null. */
 export function parseLocationQty(input: string): number | null {
   const s = input.trim();
+  if (s === "") return 1;
   if (!/^\d+$/.test(s)) return null;
   return parseInt(s, 10);
 }

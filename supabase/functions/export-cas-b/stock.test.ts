@@ -1,4 +1,4 @@
-import { addDelta, parseSheetNumber, optionalNumber } from './stock.ts';
+import { addDelta, parseSheetNumber, optionalNumber, nonNegativeStock } from './stock.ts';
 
 function eq(a: unknown, b: unknown) {
   if (!Object.is(a, b)) throw new Error(`attendu ${b}, reçu ${a}`);
@@ -25,4 +25,17 @@ Deno.test('quantité reçue : absente, valide, invalide', () => {
   eq(optionalNumber(0), 0);
   eq(optionalNumber('7'), 7);
   eq(Number.isNaN(optionalNumber('abc') as number), true);
+});
+
+Deno.test('stock négatif : repart de 0 avant d’ajouter la quantité', () => {
+  eq(addDelta(-2, 1), 1);
+  eq(addDelta('-5', 3), 3);
+});
+
+Deno.test('garde-fou : stock négatif reçu écrit 0, le reste inchangé', () => {
+  eq(nonNegativeStock(-1), 0);
+  eq(nonNegativeStock('-2'), 0);
+  eq(nonNegativeStock(4), 4);
+  eq(nonNegativeStock(''), '');
+  eq(nonNegativeStock(undefined), undefined);
 });
