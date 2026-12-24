@@ -77,7 +77,7 @@ const Index = () => {
           const negativeStock = Number(result.stock_reel) < 0;
           // Stock négatif : rien n'est envoyé avant que la quantité présente soit saisie.
           if (negativeStock && hasEmplacement) setNegativeProduct(result);
-          if (isCasB(result)) {
+          if (isCasB(result) && !negativeStock) {
             toast("Produit hors BMY détecté", {
               description: `${result.ref} — ${result.label}`,
               duration: 10000,
@@ -86,7 +86,7 @@ const Index = () => {
                 onClick: () => {
                   toast.promise(sendCasB(result), {
                     loading: "Envoi vers le Sheet…",
-                    success: "Ajouté à l'onglet B",
+                    success: (result) => result?.rescan ? undefined : "Ajouté à l'onglet B",
                     error: (e) => `Échec: ${e.message}`,
                   });
                 },
@@ -258,7 +258,7 @@ const Index = () => {
             onClick={() => setHelpOpen(true)}
             className="col-span-2 touch-target gap-2 text-muted-foreground"
           >
-            <HelpCircle size={16} /> Rappel des cas A → E
+            <HelpCircle size={16} /> Rappel des cas A → F
           </Button>
         </div>
       </div>

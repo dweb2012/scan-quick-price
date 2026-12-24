@@ -1,6 +1,27 @@
 import { supabase } from "@/integrations/supabase/client";
 import type { DolibarrProduct } from "./dolibarr";
 
+export interface ExportResult {
+  ok: boolean;
+  skipped?: string;
+  rescan?: boolean;
+  alreadyLogged?: boolean;
+  foundIn?: string;
+  foundRow?: number;
+}
+
+async function exportWithRescan(body: unknown): Promise<ExportResult> {
+  const { data, error } = await supabase.functions.invoke("export-cas-b", { body });
+  if (error) throw new Error(error.message);
+  if (data?.ok === false) throw new Error(data.error || "Envoi au Google Sheet impossible");
+  const result = data as ExportResult;
+  if (result?.rescan && !result.alreadyLogged) {
+    const { toast } = await import("sonner");
+    toast(`Déjà dans l'onglet ${result.foundIn} (ligne ${result.foundRow}) — ajouté à l'onglet F (re-scan)`);
+  }
+  return result;
+}
+
 /** Récupère le nom d'affichage de l'utilisateur courant (fallback: email). */
 async function getCurrentUserLabel(): Promise<string> {
   const { data: userData } = await supabase.auth.getUser();
@@ -26,7 +47,7 @@ export function isCasB(product: DolibarrProduct): boolean {
 }
 
 /** Envoi vers l'onglet A (produit BMY trouvé dans Dolibarr — cas nominal). */
-export async function sendCasA(product: DolibarrProduct): Promise<void> {
+export async function sendCasA(product: DolibarrProduct): Promise<ExportResult> {
   const userLabel = await getCurrentUserLabel();
   const payload = {
     sheet: "A",
@@ -38,12 +59,11 @@ export async function sendCasA(product: DolibarrProduct): Promise<void> {
     fournisseur: product.supplierName || "",
     user: userLabel,
   };
-  const { error } = await supabase.functions.invoke("export-cas-b", { body: payload });
-  if (error) throw new Error(error.message);
+  return exportWithRescan(payload);
 }
 
 /** Envoi manuel vers l'onglet B après validation utilisateur. */
-export async function sendCasB(product: DolibarrProduct): Promise<void> {
+export async function sendCasB(product: DolibarrProduct): Promise<ExportResult> {
   const userLabel = await getCurrentUserLabel();
   const payload = {
     sheet: "B",
@@ -55,15 +75,14 @@ export async function sendCasB(product: DolibarrProduct): Promise<void> {
     fournisseur: product.supplierName || "",
     user: userLabel,
   };
-  const { error } = await supabase.functions.invoke("export-cas-b", { body: payload });
-  if (error) throw new Error(error.message);
+  return exportWithRescan(payload);
 }
 
 export { getCurrentUserLabel };
 
 /** Une ligne existante d'un onglet du Google Sheet. */
 export interface SheetRow {
-  sheet: "A" | "B" | "C" | "D" | "E";
+  sheet: "A" | "B" | "C" | "D" | "E" | "F";
   row: number;
   ref: string;
   barcode: string;
@@ -75,7 +94,7 @@ export interface SheetRow {
   etat: string;
 }
 
-/** Liste les lignes déjà saisies dans les onglets A→E (recherche facultative). */
+/** Liste les lignes déjà saisies dans les onglets A→F (recherche facultative). */
 export async function listSheetRows(query?: string): Promise<SheetRow[]> {
   const { data, error } = await supabase.functions.invoke("export-cas-b", {
     body: { action: "listRows", query: query ?? "" },
@@ -178,8 +197,8 @@ export async function sendCasC(
     note?: string;
     user?: string;
   },
-): Promise<void> {
-  if (!code) return;
+): Promise<ExportResult> {
+  if (!code) throw new Error("Code manquant");
   const payload = {
     sheet: "C",
     ref: code,
@@ -191,8 +210,7 @@ export async function sendCasC(
     note: extras?.note ?? "",
     user: extras?.user ?? "",
   };
-  const { error } = await supabase.functions.invoke("export-cas-b", { body: payload });
-  if (error) throw new Error(error.message);
+  return exportWithRescan(payload);
 }
 
 /** Envoi CAS E : produit sans code ni référence, absent de Dolibarr. */
@@ -221,7 +239,7 @@ export async function sendCasD(payload: {
   note?: string;
   user?: string;
   imageDataUrl: string;
-}): Promise<void> {
+}): Promise<ExportResult> {
   const { product, emplacement, note, user, imageDataUrl } = payload;
   const body = {
     sheet: "D",
@@ -235,6 +253,5 @@ export async function sendCasD(payload: {
     user: user || "",
     imageDataUrl,
   };
-  const { error } = await supabase.functions.invoke("export-cas-b", { body });
-  if (error) throw new Error(error.message);
+  return exportWithRescan(body);
 }

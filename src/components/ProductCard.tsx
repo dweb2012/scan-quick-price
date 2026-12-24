@@ -476,8 +476,8 @@ const ProductCard = ({ product, onScanNext }: ProductCardProps) => {
     }
     setSendingCasB(true);
     try {
-      await sendCasB(product);
-      toast.success("Ajouté à l'onglet B");
+      const result = await sendCasB(product);
+      if (!result.rescan) toast.success("Ajouté à l'onglet B");
     } catch (e: any) {
       toast.error(`Échec: ${e?.message || "erreur"}`);
     } finally {

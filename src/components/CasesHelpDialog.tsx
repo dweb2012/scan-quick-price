@@ -28,13 +28,18 @@ const CASES = [
     title: "Sans code et inconnu",
     text: "Ni référence, ni code-barres, ni fiche Dolibarr. Vous prenez une photo, décrivez le produit, indiquez quantité et emplacement.",
   },
+  {
+    code: "F",
+    title: "Produit scanné à nouveau",
+    text: "Produit déjà présent dans le Sheet, scanné à nouveau. Une trace par produit, emplacement et jour, avec l'onglet et la ligne d'origine.",
+  },
 ];
 
 const CasesHelpDialog = ({ open, onClose }: Props) => (
   <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
     <DialogContent className="max-w-md max-h-[85dvh] overflow-y-auto">
       <DialogHeader>
-        <DialogTitle>Rappel des situations (A → E)</DialogTitle>
+        <DialogTitle>Rappel des situations (A → F)</DialogTitle>
       </DialogHeader>
       <div className="space-y-3">
         {CASES.map((c) => (
@@ -49,7 +54,7 @@ const CasesHelpDialog = ({ open, onClose }: Props) => (
           </div>
         ))}
         <p className="text-xs text-muted-foreground">
-          Dans tous les cas : pas de doublon, état « A traiter » à la création, et votre nom ajouté
+          Dans A à E : pas de doublon. Dans tous les cas : état « A traiter » à la création, et votre nom ajouté
           dans la note.
         </p>
       </div>

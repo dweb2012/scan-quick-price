@@ -112,7 +112,7 @@ const ReportCasDDialog = ({ open, onClose }: Props) => {
         reader.readAsDataURL(compressed);
       });
 
-      await Promise.race([
+      const result = await Promise.race([
         sendCasD({
           product: {
             ...selected,
@@ -123,7 +123,7 @@ const ReportCasDDialog = ({ open, onClose }: Props) => {
           user: userLabel,
           imageDataUrl,
         }),
-        new Promise((_, reject) =>
+        new Promise<never>((_, reject) =>
           setTimeout(
             () => reject(new Error(`Délai dépassé (${UPLOAD_TIMEOUT_MS / 1000}s) — Google Drive ne répond pas`)),
             UPLOAD_TIMEOUT_MS,
@@ -131,7 +131,7 @@ const ReportCasDDialog = ({ open, onClose }: Props) => {
         ),
       ]);
 
-      toast.success("Produit ajouté à l'onglet D");
+      if (!result.rescan) toast.success("Produit ajouté à l'onglet D");
       reset();
       onClose();
     } catch (e: any) {

@@ -1,11 +1,12 @@
 import { corsHeaders } from 'npm:@supabase/supabase-js@2/cors';
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { addDelta, optionalNumber, nonNegativeStock } from './stock.ts';
+import { logRescan } from './rescan.ts';
 
 const SPREADSHEET_ID = '1R0hK3jKIx70WjV3fHhSyaPhuLAMRdJCKpvpFMR2SIQs';
 const GATEWAY_URL = 'https://connector-gateway.lovable.dev/google_sheets/v4';
 const PHOTO_BUCKET = 'sheet-photos';
-const ALLOWED_SHEETS = ['A', 'B', 'C', 'D', 'E'] as const;
+const ALLOWED_SHEETS = ['A', 'B', 'C', 'D', 'E', 'F'] as const;
 
 // Décode une data URL "data:image/jpeg;base64,xxxx" en {mime, bytes}
 function decodeDataUrl(dataUrl: string): { mime: string; bytes: Uint8Array } | null {
@@ -291,7 +292,7 @@ Deno.serve(async (req) => {
 
     // ────────────────────────────────────────────────────────────────────
     // Actions « listRows » / « updateRow » : consultation et modification des
-    // lignes déjà présentes dans les onglets A→E.
+    // lignes déjà présentes dans les onglets A→F.
     // Mapping : A/B/C sans colonne Photo (offset 0), D/E avec Photo en A (offset 1)
     //   Réf | Code barre | Libellé | Marque | Stock | Emplacement | Note | Etat
     // ────────────────────────────────────────────────────────────────────
@@ -312,7 +313,7 @@ Deno.serve(async (req) => {
       const q = String(body?.query ?? '').trim().toLocaleLowerCase();
       const out: any[] = [];
       for (const s of ALLOWED_SHEETS) {
-        const res = await sheetsApi(`/values/${s}!A:I`);
+        const res = await sheetsApi(`/values/${s}!A:${s === 'F' ? 'J' : 'I'}`);
         if (!res.ok) {
           console.warn('listRows read failed', s, res.status, await res.text());
           continue;
@@ -469,11 +470,30 @@ Deno.serve(async (req) => {
         // mais une ancienne ligne peut l'avoir mis en col B (Réf) — il faut quand même
         // détecter le doublon.
         const candidates = [refStr, barcodeStr].filter(Boolean);
-        const exists = rows.some((cols) => {
+        const foundIndex = rows.findIndex((cols) => {
           const cells = [0, 1, 2].map((i) => String(cols?.[i] ?? '').trim()).filter(Boolean);
           return candidates.some((c) => cells.includes(c));
         });
-        if (exists) {
+        if (foundIndex !== -1) {
+          if (['A', 'B', 'C', 'D'].includes(sheetName)) {
+            try {
+              const day = new Date().toLocaleDateString('fr-FR', { timeZone: 'Europe/Paris' });
+              const logged = await logRescan(sheetsApi, [
+                asTextCode(ref), asTextCode(barcode), label ?? '', fournisseur ?? '',
+                nonNegativeStock(stock) ?? '', emplacement ?? '',
+                [user ? `par ${user}` : '', `Re-scan ${now}`, note].filter(Boolean).join(' • '),
+                'A traiter', sheetName, foundIndex + 1,
+              ], day);
+              return new Response(JSON.stringify({
+                ok: true, skipped: 'duplicate', rescan: true,
+                foundIn: sheetName, foundRow: foundIndex + 1, ...logged,
+              }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+            } catch (e) {
+              return new Response(JSON.stringify({ ok: false, error: (e as Error).message }), {
+                status: 502, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+              });
+            }
+          }
           return new Response(JSON.stringify({ ok: true, skipped: 'duplicate' }), {
             headers: { ...corsHeaders, 'Content-Type': 'application/json' },
           });

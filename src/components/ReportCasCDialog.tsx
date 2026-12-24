@@ -43,14 +43,14 @@ const ReportCasCDialog = ({ open, barcode, onClose }: Props) => {
       const { data: userData, error: userErr } = await supabase.auth.getUser();
       if (userErr || !userData.user) throw new Error("Non authentifié");
       const userLabel = await getCurrentUserLabel();
-      await sendCasC(barcode, {
+      const result = await sendCasC(barcode, {
         fournisseur: marque.trim(),
         stock: stock.trim(),
         emplacement: emplacement.trim() || activeAisle || "",
         note: note.trim(),
         user: userLabel,
       });
-      toast.success("Ajouté à l'onglet C");
+      if (!result.rescan) toast.success("Ajouté à l'onglet C");
       reset();
       onClose();
     } catch (e: any) {

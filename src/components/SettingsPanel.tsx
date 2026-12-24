@@ -347,7 +347,7 @@ const SettingsPanel = () => {
           className="touch-target w-full gap-2"
         >
           <HelpCircle size={18} />
-          Rappel des cas A → E
+          Rappel des cas A → F
         </Button>
         <CasesHelpDialog open={helpOpen} onClose={() => setHelpOpen(false)} />
       </div>
